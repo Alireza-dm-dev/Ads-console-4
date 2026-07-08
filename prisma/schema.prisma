@@ -1,0 +1,661 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ===========================================================================
+// Digital Marketing Second Mind — data model
+//
+// Guiding principle (per the roadmap): nothing about how the dashboard looks,
+// what the rules check, or how reports/insights are produced should be
+// hardcoded. All of that lives in rows here, so it can later be edited from
+// the UI without shipping new code:
+//   - Dashboard / DashboardWidget describe *which* widgets render *where*
+//   - Rule describes the thresholds that turn raw metrics into Insights
+//   - Integration / DataSource describe *what's connected*, generically
+//     enough to add new platforms later without a schema rewrite
+//   - `config`/`metadata`/`sourceData`/`data` JSON columns hold the
+//     platform- or widget-specific shape that varies per row, so the
+//     relational columns can stay stable and indexable
+//
+// Everything is scoped to a single User for this MVP (per the locked-in
+// "schema-ready, single-operator" decision). A `Brand` now sits between User
+// and the marketing-data tables: each User can own several Brands (e.g.
+// "British Engineers", "All Brains Clinic"), and each Brand carries its own
+// `brandId`-scoped Integrations, DataSources, Dashboards, Rules, Insights,
+// Reports, and QueryComparisons — analyzed completely independently of any
+// other Brand the same User owns. `userId` stays on these tables too (Brand
+// is reachable through it), so existing single-operator queries keep working
+// while brand-aware ones can filter on `brandId` directly.
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+/// Platforms that can be connected as an Integration. Add new values here as
+/// new platforms are wired up — existing rows are unaffected.
+enum IntegrationPlatform {
+  GOOGLE_ADS
+  GOOGLE_ANALYTICS_4
+  GOOGLE_SEARCH_CONSOLE
+  META_ADS
+  LINKEDIN_ADS
+  GOOGLE_BUSINESS_PROFILE
+  OTHER
+}
+
+/// Connection lifecycle for an Integration.
+enum IntegrationStatus {
+  NOT_CONNECTED
+  CONNECTED
+  ERROR
+  EXPIRED
+}
+
+/// How a DashboardWidget should be rendered. The widget's `config` JSON
+/// supplies the rest (which metric, chart options, list source, etc.).
+enum WidgetType {
+  METRIC_CARD
+  LINE_CHART
+  BAR_CHART
+  TABLE
+  INSIGHT_LIST
+  QUERY_COMPARISON_PREVIEW
+}
+
+/// Shared date-range presets for widgets and rules. Mirrors
+/// `modules/dashboard/types.ts` → `DateRangePreset`.
+enum DateRangePreset {
+  TODAY
+  LAST_7_DAYS
+  LAST_28_DAYS
+  LAST_90_DAYS
+}
+
+/// The category of data a Rule evaluates. Mirrors (and extends)
+/// `modules/rules/types.ts` → `RuleDataSource`.
+enum RuleDataSourceType {
+  GOOGLE_ADS_SEARCH_TERMS
+  GOOGLE_ADS_CAMPAIGNS
+  GA4_SESSIONS
+  GA4_LANDING_PAGES
+  SEARCH_CONSOLE_QUERIES
+}
+
+/// Comparison operators available when defining a Rule condition.
+enum ComparisonOperator {
+  GREATER_THAN
+  GREATER_THAN_OR_EQUAL
+  LESS_THAN
+  LESS_THAN_OR_EQUAL
+  EQUAL
+  NOT_EQUAL
+}
+
+/// Shared priority scale for Rules, Insights, and QueryComparisons.
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+/// How severe an Insight is — drives how prominently it surfaces in the UI.
+enum InsightSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+/// What kind of pattern an Insight describes. Mirrors
+/// `modules/insights/types.ts` → `InsightType`.
+enum InsightCategory {
+  PERFORMANCE_WARNING
+  SEO_OPPORTUNITY
+  PAID_SEARCH_WASTE
+  LANDING_PAGE_ISSUE
+  CONTENT_OPPORTUNITY
+  TRACKING_ISSUE
+  BUDGET_SUGGESTION
+}
+
+/// Where an Insight is in its lifecycle, so the UI can filter "new" vs
+/// "already actioned" insights.
+enum InsightStatus {
+  NEW
+  ACKNOWLEDGED
+  RESOLVED
+  DISMISSED
+}
+
+/// Cadence/kind of a generated Report. Mirrors
+/// `modules/reports/types.ts` → `ReportCadence`.
+enum ReportType {
+  DAILY
+  WEEKLY
+  CLIENT
+}
+
+/// Generation lifecycle of a Report.
+enum ReportStatus {
+  DRAFT
+  READY
+  FAILED
+}
+
+/// How closely a paid search term and an organic query were matched when
+/// building a QueryComparison row.
+enum QueryMatchType {
+  EXACT
+  NORMALIZED
+  PARTIAL
+  FUZZY
+  NONE
+}
+
+/// The eight opportunity categories a QueryComparison can surface, exactly as
+/// specified in the roadmap.
+enum QueryComparisonCategory {
+  PAID_ONLY
+  ORGANIC_ONLY
+  BOTH_PAID_AND_ORGANIC
+  PAID_CONVERTING_NO_ORGANIC_QUERY
+  PAID_EXPENSIVE_WEAK_ORGANIC_VISIBILITY
+  ORGANIC_HIGH_IMPRESSION_NO_PAID_CAMPAIGN
+  ORGANIC_RANKING_OPPORTUNITY_HIGH_ADS_COST
+  PAID_NO_CONVERSION_ORGANIC_QUERY_EXISTS
+}
+
+/// Lifecycle state of a Brand — drives whether it's included in active
+/// analysis/dashboards or kept around only for historical reference.
+enum BrandStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  image     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accounts         Account[]
+  brands           Brand[]
+  integrations     Integration[]
+  dashboards       Dashboard[]
+  rules            Rule[]
+  insights         Insight[]
+  reports          Report[]
+  queryComparisons QueryComparison[]
+}
+
+/// A brand or project a User analyzes separately — e.g. "British Engineers",
+/// "All Brains Clinic", "CUCCTV". Each Brand will eventually carry its own
+/// Google Ads / GA4 / Search Console connections, dashboard, rules, insights,
+/// reports, and query comparisons, all scoped by `brandId` so one User can
+/// run Second Mind across many clients without their data mixing.
+model Brand {
+  id         String      @id @default(cuid())
+  userId     String
+  name       String
+  slug       String
+  websiteUrl String?
+  industry   String?
+  country    String?
+  timezone   String?
+  status     BrandStatus @default(ACTIVE)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  user              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  integrations      Integration[]
+  dataSources       DataSource[]
+  metricSnapshots   MetricSnapshot[]
+  dailyKpis         BrandDailyKpi[]
+  dashboards        Dashboard[]
+  rules             Rule[]
+  insights          Insight[]
+  reports           Report[]
+  queryComparisons  QueryComparison[]
+  campaignContexts  CampaignContext[]
+
+  @@unique([userId, slug])
+  @@index([userId])
+  @@index([status])
+}
+
+/// OAuth account linking, shaped to match the standard NextAuth/Auth.js
+/// Prisma adapter so that adapter can be dropped in later without a schema
+/// rewrite. (Its companion Session/VerificationToken models are intentionally
+/// omitted for now — add them only if/when that adapter is adopted as-is.)
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Integrations & connected data
+// ---------------------------------------------------------------------------
+
+/// A connected (or connectable) external platform. One Integration can expose
+/// several DataSources (e.g. one Google Ads integration → several ad accounts).
+model Integration {
+  id       String              @id @default(cuid())
+  userId   String
+  brandId  String
+  platform IntegrationPlatform
+  label    String
+  status   IntegrationStatus   @default(NOT_CONNECTED)
+
+  // --- Encrypted credential storage -----------------------------------
+  // Never store raw OAuth tokens. These columns hold ciphertext produced by
+  // an app-level encryption helper (to be added when the real OAuth flow is
+  // built); until then they stay null. Naming makes the contract explicit
+  // for every future reader: "encrypted" is not optional decoration.
+  encryptedAccessToken  String?   @db.Text
+  encryptedRefreshToken String?   @db.Text
+  tokenExpiresAt        DateTime?
+  scopes                String[]
+  // ---------------------------------------------------------------------
+
+  connectedAt  DateTime?
+  lastSyncedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand       Brand        @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  dataSources DataSource[]
+
+  @@unique([brandId, platform])
+  @@index([userId])
+  @@index([brandId])
+  @@index([platform])
+  @@index([status])
+}
+
+/// A specific connected entity within an Integration — a Google Ads customer
+/// ID, a GA4 property, a Search Console site, etc. Kept generic (`externalId`
+/// + `metadata`) so new platform shapes don't require new columns.
+model DataSource {
+  id            String   @id @default(cuid())
+  integrationId String
+  brandId       String
+  externalId    String
+  label         String
+  isActive      Boolean  @default(true)
+  metadata      Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  integration      Integration       @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  brand            Brand             @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  metricSnapshots  MetricSnapshot[]
+  dashboardWidgets DashboardWidget[]
+
+  @@unique([integrationId, externalId])
+  @@index([integrationId])
+  @@index([brandId])
+}
+
+/// A single row of imported metrics for one entity (campaign, search term,
+/// query, landing page, property…) on one day. Common metrics get their own
+/// nullable columns (so they stay queryable/aggregatable); anything
+/// platform-specific that doesn't fit goes in `metadata`.
+model MetricSnapshot {
+  id           String   @id @default(cuid())
+  dataSourceId String
+  brandId      String
+  date         DateTime
+
+  /// What `entityId`/`entityName` refer to — e.g. "campaign", "search_term",
+  /// "query", "landing_page", "property". A string (not an enum) because the
+  /// set of entity types grows with every new platform.
+  entityType String
+  entityId   String
+  entityName String?
+
+  // Common metrics — nullable because no single platform reports all of them.
+  clicks          Int?
+  impressions     Int?
+  cost            Float?
+  conversions     Float?
+  ctr             Float?
+  cpc             Float?
+  cpa             Float?
+  sessions        Int?
+  users           Int?
+  engagedSessions Int?
+  keyEvents       Float?
+  averagePosition Float?
+
+  /// Anything platform-specific that doesn't map to a common column above.
+  metadata Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  brand      Brand      @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@index([dataSourceId])
+  @@index([brandId])
+  @@index([date])
+  @@index([dataSourceId, date])
+  @@index([brandId, date])
+  @@unique([dataSourceId, date, entityType, entityId])
+  @@index([entityType])
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard (database-driven layout)
+// ---------------------------------------------------------------------------
+
+model Dashboard {
+  id          String   @id @default(cuid())
+  userId      String
+  brandId     String
+  name        String
+  description String?
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand   Brand             @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  widgets DashboardWidget[]
+
+  @@unique([brandId, name])
+  @@index([userId])
+  @@index([brandId])
+}
+
+/// One widget placement on a Dashboard. `widgetType` picks the renderer;
+/// `config` carries everything that renderer needs (which metric, which
+/// platform, chart options, insight-list filters, …); `layout` carries grid
+/// position/size. Keeping both as JSON means the widget catalog and layout
+/// engine can evolve without schema migrations — exactly the
+/// "edit from the UI, not the codebase" goal from the roadmap.
+model DashboardWidget {
+  id           String     @id @default(cuid())
+  dashboardId  String
+  dataSourceId String?
+  widgetType   WidgetType
+  title        String
+  order        Int        @default(0)
+  isVisible    Boolean    @default(true)
+
+  dateRangePreset DateRangePreset @default(LAST_28_DAYS)
+
+  config Json?
+  layout Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  dashboard  Dashboard   @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  dataSource DataSource? @relation(fields: [dataSourceId], references: [id], onDelete: SetNull)
+
+  @@unique([dashboardId, title])
+  @@index([dashboardId])
+  @@index([dashboardId, order])
+  @@index([dataSourceId])
+}
+
+// ---------------------------------------------------------------------------
+// Rules → Insights
+// ---------------------------------------------------------------------------
+
+/// A user-editable threshold that turns raw metrics into an Insight when
+/// triggered. The single metric/operator/threshold trio covers the common
+/// case directly (and stays indexable/queryable); `config` can hold extra
+/// AND/OR conditions for rules that need more than one check (see the seed
+/// data for "high spend AND no conversions" as an example of that shape).
+model Rule {
+  id          String  @id @default(cuid())
+  userId      String
+  brandId     String
+  name        String
+  description String?
+
+  dataSourceType     RuleDataSourceType
+  metric             String
+  comparisonOperator ComparisonOperator
+  thresholdValue     Float
+  dateRangePreset    DateRangePreset    @default(LAST_28_DAYS)
+
+  insightLabel String
+  priority     Priority @default(MEDIUM)
+  isActive     Boolean  @default(true)
+
+  /// Extra structured conditions beyond the primary metric/operator/threshold
+  /// (e.g. `{ "conditions": [{ "metric": "conversions", "operator": "EQUAL", "value": 0 }] }`).
+  config Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand    Brand     @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  insights Insight[]
+
+  @@unique([brandId, name])
+  @@index([userId])
+  @@index([brandId])
+  @@index([userId, isActive])
+  @@index([brandId, isActive])
+  @@index([dataSourceType])
+}
+
+/// A surfaced finding — either produced by a Rule firing or (in a later
+/// stage) by AI analysis directly. `sourceData` holds the small, summarized
+/// figures the insight was derived from (per the roadmap principle: summarize
+/// before handing anything to AI — never store raw platform dumps here).
+model Insight {
+  id      String  @id @default(cuid())
+  userId  String
+  brandId String
+  ruleId  String?
+
+  title             String
+  description       String          @db.Text
+  severity          InsightSeverity
+  category          InsightCategory
+  recommendedAction String          @db.Text
+  relatedMetric     String?
+  relatedEntity     String?
+  sourceData        Json?
+
+  status InsightStatus @default(NEW)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  rule  Rule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([brandId])
+  @@index([userId, status])
+  @@index([brandId, status])
+  @@index([severity])
+  @@index([category])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+
+/// A stored snapshot covering a date range — the persisted result of a
+/// generation run, not something computed on the fly. `data` holds the
+/// figures/insight references the summary was built from.
+model Report {
+  id      String @id @default(cuid())
+  userId  String
+  brandId String
+
+  reportType  ReportType
+  periodStart DateTime
+  periodEnd   DateTime
+  summary     String       @db.Text
+  data        Json?
+  status      ReportStatus @default(DRAFT)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([brandId])
+  @@index([userId, reportType])
+  @@index([brandId, reportType])
+  @@index([periodStart])
+}
+
+// ---------------------------------------------------------------------------
+// Query comparison (paid vs. organic search overlap)
+// ---------------------------------------------------------------------------
+
+/// One paid-vs-organic comparison row, pairing a Google Ads search term with
+/// a matching Search Console query (either side may be absent — e.g.
+/// "organic only" rows have no `searchTerm`). `opportunityType` is the
+/// category the comparison was classified into; see `QueryComparisonCategory`
+/// for the eight categories the roadmap specifies.
+model QueryComparison {
+  id      String @id @default(cuid())
+  userId  String
+  brandId String
+
+  searchTerm String?
+  gscQuery   String?
+  matchType  QueryMatchType
+
+  // Google Ads side
+  adsCost        Float?
+  adsClicks      Int?
+  adsImpressions Int?
+  adsConversions Float?
+  adsCpc         Float?
+  adsCtr         Float?
+
+  // Search Console side
+  gscClicks          Int?
+  gscImpressions     Int?
+  gscCtr             Float?
+  gscAveragePosition Float?
+
+  opportunityType   QueryComparisonCategory
+  priority          Priority                @default(MEDIUM)
+  recommendedAction String?                 @db.Text
+
+  periodStart DateTime
+  periodEnd   DateTime
+  metadata    Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([brandId])
+  @@index([userId, opportunityType])
+  @@index([brandId, opportunityType])
+  @@index([matchType])
+  @@index([periodStart])
+}
+
+// ---------------------------------------------------------------------------
+// Daily KPI rollups (unified cross-platform)
+// ---------------------------------------------------------------------------
+
+/// Pre-aggregated daily KPI row per brand per platform. One row per
+/// (brand, date, source) — written by the sync layer after ingesting
+/// MetricSnapshots so the dashboard can read a single table instead of
+/// re-aggregating the full snapshot table on every page load.
+model BrandDailyKpi {
+  id      String   @id @default(cuid())
+  brandId String
+  date    DateTime
+
+  source String // "ga4" | "gsc" | "google_ads"
+
+  users           Int?
+  sessions        Int?
+  clicks          Int?
+  impressions     Int?
+  cost            Float?
+  conversions     Int?
+  engagedSessions Int?
+
+  createdAt DateTime @default(now())
+
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([brandId, date, source])
+  @@index([brandId, date, source])
+}
+
+// ---------------------------------------------------------------------------
+// Campaign Optimizer — user-provided campaign context
+// ---------------------------------------------------------------------------
+
+/// User-editable context for a Google Ads campaign that the Campaign Optimizer
+/// uses to tailor its recommendations (e.g. acceptable CPA, campaign purpose,
+/// target offer/location). One row per brand + campaign ID.
+model CampaignContext {
+  id             String   @id @default(cuid())
+  brandId        String
+  campaignId     String
+  campaignName   String
+  purpose        String?
+  targetAudience String?
+  targetOffer    String?
+  targetLocation String?
+  conversionGoal String?
+  acceptableCpa  Float?
+  notes          String?  @db.Text
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([brandId, campaignId])
+  @@index([brandId])
+}

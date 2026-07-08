@@ -1,0 +1,19 @@
+.agents/
+
+# dependencies
+node_modules
+
+# next.js build output
+.next/
+
+# env files
+.env*
+
+# logs
+*.log
+
+# typescript build cache
+*.tsbuildinfo
+
+# graphify output
+graphify-out/
