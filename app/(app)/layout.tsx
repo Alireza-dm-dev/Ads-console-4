@@ -26,11 +26,24 @@ async function getCurrentUserId(): Promise<string> {
 
   try {
     return await prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: { email: "demo@secondmind.local", name: "Demo Marketer" },
+      const user = await tx.user.upsert({
+        where: { email: "demo@secondmind.local" },
+        update: {},
+        create: {
+          email: "demo@secondmind.local",
+          name: "Demo Marketer",
+        },
       });
-      await tx.brand.create({
-        data: {
+
+      await tx.brand.upsert({
+        where: {
+          userId_slug: {
+            userId: user.id,
+            slug: "demo-brand",
+          },
+        },
+        update: {},
+        create: {
           userId: user.id,
           name: "Demo Brand",
           slug: "demo-brand",
@@ -39,6 +52,7 @@ async function getCurrentUserId(): Promise<string> {
           status: "ACTIVE",
         },
       });
+
       return user.id;
     });
   } catch (error: unknown) {
